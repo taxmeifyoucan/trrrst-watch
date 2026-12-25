@@ -15,7 +15,7 @@ It's a result of reverse engineering android bluetooth logs from the original ap
 
 
 ## Features
-a b
+
 - Connect to the watch and synchronize its clock
 - Download today's steps, hourly activity, distance, and local daily history
 - Configure alarms, one-time/snooze modes and the hourly chime 
@@ -32,8 +32,14 @@ a b
 
 The app requires Bluetooth/nearby devices permission but does not need internet access at all. 
 
-The F-B100W advertises only briefly, hold the left bottom 'C' button to connect. Start a connection in the app, then you can wake up the watch while using the app unless you push another button that disconnects. 
+The F-B100W advertises only briefly. Tap **Connect** in the app first, then hold **C** on the watch for settings and step downloads or briefly press **D** for time sync.
 
+
+## Manual time sync
+
+Tap **Sync time** in Settings or **Connect** on the Watch tab. In Timekeeping Mode, briefly press **D** and wait for **TIME** to flash. Keep the phone nearby until the watch disconnects. See [Casio’s instructions for immediate time correction](https://support.casio.com/global/en/wat/manual/3589_en/UQIDSYrbwikdka.html).
+
+If you already connected by holding **C**, use **Sync time** in Settings or **Sync & disconnect** on the Watch tab. The app preserves both cities and their daylight saving settings, then sends the phone’s local time. The timestamp on the steps card belongs to the last step sample.
 
 ## Install 
 

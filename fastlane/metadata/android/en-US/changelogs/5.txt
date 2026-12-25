@@ -1,0 +1,1 @@
+Fixed time sync on the Casio F-B100W. In Settings, tap Sync time, briefly press D on the watch and wait for TIME to flash. You can also sync while connected. The app preserves home and world city settings and labels step timestamps more clearly. Fixed step data decoding for years after 2026.

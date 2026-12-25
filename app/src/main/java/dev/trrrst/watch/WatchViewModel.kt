@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import dev.trrrst.watch.ble.BleManager
 import dev.trrrst.watch.ble.Protocol
 import dev.trrrst.watch.data.StepStore
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -125,7 +126,10 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
         preferences.edit().putInt("accentIndex", index).apply()
     }
 
-    fun scanConnect() = ble.scan()
+    fun scanConnect() {
+        logLine = ""
+        ble.scan()
+    }
 
     fun disconnect() = ble.disconnect()
 
@@ -139,6 +143,7 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 block()
             } catch (e: Exception) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 android.util.Log.e("Trrrst", "$label failed", e)
                 log("$label failed: ${e.message}")
                 null
@@ -149,9 +154,16 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshAll() {
         viewModelScope.launch {
+            val reason = op("connection details") {
+                val features = Protocol.decodeBleFeatures(ble.read(Protocol.OP_BLE_FEATURES))
+                mac = features.first
+                features.second
+            } ?: return@launch
+            if (reason == Protocol.REASON_GET_TIME || reason == Protocol.REASON_AUTO_SYNC) {
+                sendTime(watchInitiated = true)
+                return@launch
+            }
             op("refresh") {
-                val f = ble.read(Protocol.OP_BLE_FEATURES)
-                mac = Protocol.decodeBleFeatures(f).first
                 version = Protocol.decodeVersion(ble.read(Protocol.OP_VERSION))
                 val cond = Protocol.decodeCondition(ble.read(Protocol.OP_CONDITION))
                 battery = cond.first; temperature = cond.second
@@ -175,11 +187,15 @@ class WatchViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun syncTime() {
-        viewModelScope.launch {
-            op("time sync") {
-                ble.write(Protocol.encodeTime())
-                log("time synced")
-            }
+        viewModelScope.launch { sendTime(watchInitiated = false) }
+    }
+
+    private suspend fun sendTime(watchInitiated: Boolean) {
+        op("time sync") {
+            log("Syncing time…")
+            val time = ble.syncTime(watchInitiated)
+            val sent = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(time.time)
+            log("Sent $sent. Check the watch display.")
         }
     }
 

@@ -181,6 +181,11 @@ object Protocol {
             return b
         }
 
+        fun endSession(): ByteArray {
+            require(raw.size == 15 && raw[0] == OP_BLE_SETTINGS)
+            return raw.copyOf().apply { this[10] = 0 }
+        }
+
         fun withPeriod(minutes: Int): ByteArray {
             val b = raw.copyOf(); b[14] = minutes.toByte(); return b
         }
@@ -255,9 +260,12 @@ object Protocol {
     }
 
     fun decodeStepRecord(b: ByteArray): StepRecord {
-        require(b.size >= 400 && b[0] == 0x26.toByte())
+        require(b.size >= 400 && (0..5).all { i ->
+            val v = b[i].toInt() and 0xFF
+            v shr 4 <= 9 && (v and 15) <= 9
+        })
         val ts = Calendar.getInstance().apply {
-            set(2000 + bcd(b[0].toInt()), bcd(b[1].toInt()) - 1, bcd(b[2].toInt()),
+            set(2000 + bcd(b[0].toInt() and 0xFF), bcd(b[1].toInt()) - 1, bcd(b[2].toInt()),
                 bcd(b[3].toInt()), bcd(b[4].toInt()), bcd(b[5].toInt()))
             set(Calendar.MILLISECOND, 0)
         }

@@ -8,6 +8,32 @@ class ProtocolTest {
     private fun hex(s: String): ByteArray = s.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
     @Test
+    fun manualSyncMatchesSundayCapture() {
+        val time = java.util.GregorianCalendar(2026, 9, 4, 11, 15, 5)
+        time.set(java.util.Calendar.MILLISECOND, 917)
+        assertArrayEquals(hex("09ea070a040b0f0507ea01"), Protocol.encodeTime(time))
+    }
+
+    @Test
+    fun timeRequestUsesConnectionReasonByte() {
+        val request = hex("100102030405067f04030fffffffff270000")
+        assertEquals(Protocol.REASON_GET_TIME, Protocol.decodeBleFeatures(request).second)
+    }
+
+    @Test
+    fun finishOnlyClearsTerminationByte() {
+        val raw = hex("110f0f0f0600500004000100001e03")
+        assertArrayEquals(hex("110f0f0f0600500004000000001e03"), Protocol.BleSettings(raw).endSession())
+        assertEquals(1, raw[10].toInt())
+    }
+
+    @Test
+    fun stepTimestampSupportsYearRollover() {
+        val data = hex("270101000000").copyOf(400)
+        assertEquals(2027, Protocol.decodeStepRecord(data).timestamp.get(java.util.Calendar.YEAR))
+    }
+
+    @Test
     fun basicSettingsCanSetAndClearEveryManagedBit() {
         // Actual watch state captured before the bug: 24h on, tone off, power saving off.
         val initial = Protocol.Basic.decode(hex("131700000000000000000000"))

@@ -31,6 +31,7 @@ fun Mono(text: String, large: Boolean = false, color: androidx.compose.ui.graphi
 @Composable
 fun WatchHome(vm: WatchViewModel) {
     val connected = vm.connState == BleManager.ConnState.READY
+    val canScan = vm.connState == BleManager.ConnState.DISCONNECTED || vm.connState == BleManager.ConnState.ERROR
     val snap = vm.stepsSnapshot
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -58,12 +59,12 @@ fun WatchHome(vm: WatchViewModel) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!connected) {
-                    Button(onClick = { vm.scanConnect() }, enabled = vm.connState != BleManager.ConnState.CONNECTING) {
+                    Button(onClick = { vm.scanConnect() }, enabled = canScan) {
                         Text(if (vm.connState == BleManager.ConnState.SCANNING) "Scanning…" else "Connect")
                     }
                 } else {
                     OutlinedButton(onClick = { vm.disconnect() }) { Text("Disconnect") }
-                    Button(onClick = { vm.syncTime() }) { Text("Sync time") }
+                    Button(enabled = !vm.busy, onClick = { vm.syncTime() }) { Text("Sync & disconnect") }
                 }
             }
         }
@@ -80,7 +81,7 @@ fun WatchHome(vm: WatchViewModel) {
                         } else {
                             TextButton(
                                 onClick = { vm.scanConnect() },
-                                enabled = vm.connState != BleManager.ConnState.CONNECTING
+                                enabled = canScan
                             ) { Text("Connect to update") }
                         }
                     }
@@ -91,7 +92,7 @@ fun WatchHome(vm: WatchViewModel) {
                     if (snap != null) {
                         val details = StringBuilder("distance ${snap.todayDistance} m")
                         if (connected && snap.watchTime.isNotEmpty()) {
-                            details.append(" · watch ${snap.watchTime}")
+                            details.append(" · step sample at ${snap.watchTime}")
                         } else if (snap.fetchedAt.isNotEmpty()) {
                             details.append(" · updated ${snap.fetchedAt}")
                         }

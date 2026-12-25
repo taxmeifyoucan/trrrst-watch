@@ -44,24 +44,35 @@ class BleManager(private val context: Context) {
     /** find-phone ring events (true = start, false = stop) */
     val findPhoneEvents = MutableSharedFlow<Boolean>(extraBufferCapacity = 4)
 
-    private var writeWait: CompletableDeferred<Boolean>? = null
+    @Volatile private var lastWatchError: ByteArray? = null
+    @Volatile private var writeWait: CompletableDeferred<Boolean>? = null
 
     // ------------------------------------------------ scan & connect
+    private var scanTimeout: Job? = null
+
     fun scan(timeoutMs: Long = 90_000) {
-        val scanner = bluetoothAdapter?.bluetoothLeScanner ?: return
+        if (_state.value != ConnState.DISCONNECTED && _state.value != ConnState.ERROR) return
+        val scanner = bluetoothAdapter?.bluetoothLeScanner
+        if (scanner == null) {
+            _statusLine.value = "Turn on Bluetooth to connect"
+            _state.value = ConnState.ERROR
+            return
+        }
         _found.value = null   // StateFlow drops re-emits of the same device: reset first
         _state.value = ConnState.SCANNING
-        _statusLine.value = "scanning — press the button on the watch"
+        _statusLine.value = "Hold C to connect or press D to sync time"
         val cb = object : ScanCallback() {
             override fun onScanResult(type: Int, r: ScanResult) {
                 val name = r.device.name ?: r.scanRecord?.deviceName ?: return
                 if (name.startsWith("CASIO F-B100W")) {
                     scanner.stopScan(this)
+                    scanTimeout?.cancel()
                     _found.value = r.device
                 }
             }
 
             override fun onScanFailed(code: Int) {
+                scanTimeout?.cancel()
                 _state.value = ConnState.ERROR
                 _statusLine.value = "scan failed: $code"
             }
@@ -70,7 +81,7 @@ class BleManager(private val context: Context) {
             null,
             ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), cb
         )
-        scope.launch {
+        scanTimeout = scope.launch {
             delay(timeoutMs)
             if (_state.value == ConnState.SCANNING) {
                 scanner.stopScan(cb)
@@ -93,6 +104,10 @@ class BleManager(private val context: Context) {
                         g.requestMtu(512)
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
+                        g.close()
+                        if (gatt != null && gatt !== g) return
+                        gatt = null
+                        writeWait?.complete(false)
                         _state.value = ConnState.DISCONNECTED
                         _statusLine.value = "disconnected"
                         if (cont.isActive) cont.resume(false) {}
@@ -106,13 +121,16 @@ class BleManager(private val context: Context) {
 
             override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
                 scope.launch {
-                    val ok = runCatching {
-                        enableNotify(Protocol.CHR_ALL_FEATURES)
-                    }.isSuccess
+                    val ok = status == BluetoothGatt.GATT_SUCCESS && runCatching {
+                        setNotify(Protocol.CHR_ALL_FEATURES)
+                    }.getOrDefault(false)
                     if (ok) {
                         _state.value = ConnState.READY
                         _statusLine.value = "connected"
                     } else {
+                        g.close()
+                        if (gatt === g) gatt = null
+                        _state.value = ConnState.ERROR
                         _statusLine.value = "notify setup failed"
                     }
                     if (cont.isActive) cont.resume(ok) {}
@@ -149,6 +167,10 @@ class BleManager(private val context: Context) {
             Protocol.CHR_ALL_FEATURES -> {
                 if (value.size > 1 && value[0] == Protocol.OP_ALERT)
                     findPhoneEvents.tryEmit(value[1].toInt() == 2)
+                if (value.firstOrNull() == 0xFF.toByte()) {
+                    lastWatchError = value.copyOf()
+                    android.util.Log.w("TrrrstBLE", "Watch error ${value.toHex()}")
+                }
                 afQueue.trySend(value)
             }
             Protocol.CHR_DATA_REQ -> drspQueue.trySend(value)
@@ -164,23 +186,67 @@ class BleManager(private val context: Context) {
         _state.value = ConnState.DISCONNECTED
     }
 
+    // A GATT write acknowledgement can be followed by a separate error notification.
+    // Keep that error across reads, which normally discard stale notifications.
+    suspend fun syncTime(watchInitiated: Boolean): java.util.Calendar {
+        lastWatchError = null
+        fun checkResponse() {
+            lastWatchError?.let { error("Watch reported ${it.toHex()} during time sync") }
+        }
+        val time = sendCurrentTime(
+            read = { op -> checkResponse(); read(op) },
+            write = { payload ->
+                checkResponse()
+                write(payload)
+                checkResponse()
+            }
+        )
+        // D normally closes the link itself. Give a settings session a second to apply
+        // the time before sending TERM, as in the official app.
+        val closed = withTimeoutOrNull(if (watchInitiated) 3000L else 1000L) {
+            state.first { it == ConnState.DISCONNECTED }
+        } != null
+        checkResponse()
+        if (!closed) endSession()
+        checkResponse()
+        return time
+    }
+
+    private suspend fun endSession() {
+        suspend fun disconnected(timeout: Long) = withTimeoutOrNull(timeout) {
+            state.first { it == ConnState.DISCONNECTED }
+        } != null
+        if (state.value != ConnState.READY) return
+        try {
+            val settings = Protocol.BleSettings(read(Protocol.OP_BLE_SETTINGS, timeoutMs = 3000))
+            write(settings.endSession())
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            // The watch can disconnect before acknowledging TERM.
+            if (state.value != ConnState.DISCONNECTED) throw e
+        }
+        check(disconnected(5000)) { "Watch still connected" }
+    }
+
     suspend fun pair() {
         device?.createBond()
     }
 
     // ------------------------------------------------ primitives
-    private suspend fun enableNotify(uuidStr: String): Boolean {
+    private suspend fun setNotify(uuidStr: String, enabled: Boolean = true): Boolean {
         val g = gatt ?: return false
         val c = g.getService(UUID.fromString(Protocol.SERVICE))
             ?.getCharacteristic(UUID.fromString(uuidStr)) ?: return false
-        g.setCharacteristicNotification(c, true)
+        if (!g.setCharacteristicNotification(c, enabled)) return false
+        val value = if (enabled) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            else BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
         val d = c.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
             ?: return false
         return awaitWrite {
             if (Build.VERSION.SDK_INT >= 33)
-                g.writeDescriptor(d, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
+                g.writeDescriptor(d, value) == BluetoothStatusCodes.SUCCESS
             else {
-                @Suppress("DEPRECATION") d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                @Suppress("DEPRECATION") d.value = value
                 @Suppress("DEPRECATION") g.writeDescriptor(d)
             }
         }
@@ -229,7 +295,7 @@ class BleManager(private val context: Context) {
             while (true) {
                 val v = afQueue.receive()
                 if (v.isNotEmpty() && v[0] == op) return@withTimeout v
-                if (v.isNotEmpty() && v[0] == 0xFF.toByte()) error("watch error 0xFF for 0x${"%02x".format(op)}")
+                if (v.isNotEmpty() && v[0] == 0xFF.toByte()) error("watch error ${v.toHex()} for 0x${"%02x".format(op)}")
             }
             @Suppress("UNREACHABLE_CODE") error("unreachable")
         }
@@ -250,9 +316,9 @@ class BleManager(private val context: Context) {
         mutex.withLock {
             while (drspQueue.tryReceive().isSuccess) Unit
             while (convoyQueue.tryReceive().isSuccess) Unit
-            enableNotify(Protocol.CHR_DATA_REQ)
-            enableNotify(Protocol.CHR_CONVOY)
             try {
+                check(setNotify(Protocol.CHR_DATA_REQ)) { "Cannot subscribe to transfer control" }
+                check(setNotify(Protocol.CHR_CONVOY)) { "Cannot subscribe to transfer data" }
                 if (!writeChar(Protocol.CHR_DATA_REQ, Protocol.drsp(0, cat, fixedLen ?: 0), noRsp = false))
                     error("drsp start failed")
                 val length = fixedLen ?: run {
@@ -264,13 +330,16 @@ class BleManager(private val context: Context) {
                 withTimeout(30_000) {
                     while (out.size() < length) out.write(convoyQueue.receive())
                 }
-                writeChar(
+                check(writeChar(
                     Protocol.CHR_DATA_REQ,
                     Protocol.drsp(if (commit) 4 else 3, cat, fixedLen ?: 0), noRsp = false
-                )
+                )) { "Cannot finish transfer" }
                 out.toByteArray().copyOf(length)
             } finally {
-                // leave CCCDs on; cheap and harmless for the session
+                // Official sessions disable both bulk channels before setting time.
+                val controlOff = setNotify(Protocol.CHR_DATA_REQ, false)
+                val dataOff = setNotify(Protocol.CHR_CONVOY, false)
+                if (!controlOff || !dataOff) android.util.Log.w("TrrrstBLE", "Transfer cleanup failed")
             }
         }
 }

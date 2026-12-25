@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.trrrst.watch.WatchViewModel
+import dev.trrrst.watch.ble.BleManager.ConnState
 
 private val DATE_ORDERS = listOf("YMD", "YDM", "MDY", "DMY")
 private val LANGS = listOf("EN", "ES", "FR", "DE", "IT", "RU")
@@ -30,11 +31,20 @@ fun SettingsScreen(vm: WatchViewModel) {
     val bs = vm.bleSettings
     val prof = vm.profile
     val timer = vm.timerRaw
-    if (b == null || bs == null || prof == null || timer == null) {
-        Box(Modifier.fillMaxSize().wrapContentSize()) { Text("Connect to the watch first") }
+    if (vm.connState != ConnState.READY || b == null || bs == null || prof == null || timer == null) {
+        LazyColumn(
+            Modifier.fillMaxSize().padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 10.dp)
+        ) {
+            item { TimeSyncCard(vm) }
+            if (vm.connState == ConnState.DISCONNECTED || vm.connState == ConnState.ERROR) {
+                item { Text("For other watch settings, tap Connect on the Watch tab and hold C.") }
+            }
+            item { AccentColorPicker(vm) }
+        }
         return
     }
-
 
     var period by remember(bs) { mutableStateOf(bs.connectingPeriod) }
     var autoOn by remember(bs) { mutableStateOf(bs.autoSyncEnabled) }
@@ -52,6 +62,7 @@ fun SettingsScreen(vm: WatchViewModel) {
         verticalArrangement = Arrangement.spacedBy(4.dp),
         contentPadding = PaddingValues(vertical = 10.dp)
     ) {
+        item { TimeSyncCard(vm) }
         item { Text("Connected watch info", style = MaterialTheme.typography.titleSmall) }
         item {
             Card {
@@ -142,6 +153,36 @@ fun SettingsScreen(vm: WatchViewModel) {
         item { HorizontalDivider(Modifier.padding(vertical = 8.dp)) }
         item { Text("Appearance", style = MaterialTheme.typography.titleSmall) }
         item { AccentColorPicker(vm) }
+    }
+}
+
+@Composable
+private fun TimeSyncCard(vm: WatchViewModel) {
+    val connected = vm.connState == ConnState.READY
+    val scanning = vm.connState == ConnState.SCANNING
+    val connecting = vm.connState == ConnState.CONNECTING
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Watch clock", style = MaterialTheme.typography.titleSmall)
+            Text(
+                when {
+                    connected -> "Sync the watch to your phone’s time and disconnect."
+                    connecting -> "Connecting to the watch…"
+                    scanning -> "Briefly press D in Timekeeping Mode and wait for TIME to flash."
+                    else -> "Tap Sync time, briefly press D in Timekeeping Mode and wait for TIME to flash."
+                }
+            )
+            Button(
+                onClick = { if (connected) vm.syncTime() else vm.scanConnect() },
+                enabled = !vm.busy && !scanning && !connecting
+            ) {
+                Text(if (scanning) "Scanning…" else "Sync time")
+            }
+            if (vm.status.isNotEmpty() && !connecting) {
+                Text(vm.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            if (vm.logLine.isNotEmpty()) Text(vm.logLine, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
